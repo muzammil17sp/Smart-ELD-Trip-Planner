@@ -65,17 +65,47 @@ export default function TruckForm() {
     setDistanceMiles(null);
 
     try {
+      // Add timeout to prevent hanging requests
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 120000); // 2 minute timeout
+
       const res = await fetch("/api/calculate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(formData),
+        signal: controller.signal,
       });
+
+      clearTimeout(timeoutId);
+
+      if (!res.ok) {
+        let errorMessage = `Server error: ${res.status} ${res.statusText}`;
+        try {
+          const errorData = await res.json();
+          errorMessage = errorData.error || errorMessage;
+        } catch {
+          const errorText = await res.text();
+          errorMessage = errorText || errorMessage;
+        }
+        console.error("API Error:", errorMessage);
+        alert(`Error: ${errorMessage}`);
+        return;
+      }
+
+      const contentType = res.headers.get("content-type");
+      if (!contentType || !contentType.includes("application/json")) {
+        const text = await res.text();
+        console.error("Invalid response format:", text);
+        alert(`Error: Invalid response format from server`);
+        return;
+      }
 
       const data = await res.json();
       console.log("data", data);
 
       if (data.error) {
         console.error("API Error:", data.error);
+        alert(`Error: ${data.error}`);
         return;
       }
 
@@ -88,8 +118,19 @@ export default function TruckForm() {
       setHoursRemaining(parseFloat(data.hoursRemaining));
       setExceedsLimit(data.exceedsLimit || false);
       setDistanceMiles(parseFloat(data.distanceMiles));
-    } catch (error) {
+    } catch (error: any) {
       console.error("Error submitting form:", error);
+      const errorMessage = error?.message || error?.toString() || "Unknown error";
+      
+      if (error.name === "AbortError") {
+        alert("Request timeout: The request took too long. Please try again with simpler addresses.");
+      } else if (errorMessage.includes("fetch failed") || errorMessage.includes("Failed to fetch")) {
+        alert("Network error: Unable to connect to the server. Please check:\n1. Your internet connection\n2. The server is running\n3. Try refreshing the page");
+      } else if (errorMessage.includes("NetworkError") || errorMessage.includes("network")) {
+        alert("Network error: Please check your connection and try again.");
+      } else {
+        alert(`Error: ${errorMessage}`);
+      }
     } finally {
       setLoading(false);
     }

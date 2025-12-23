@@ -15,24 +15,46 @@ export async function POST(request: NextRequest) {
     const { currentLocation, pickupLocation, dropoffLocation, cycleUsedHours } =
       body;
 
-    const currentCoord = (await getCoordinates(currentLocation)) as [
-      number,
-      number
-    ];
-    const pickupCoord = (await getCoordinates(pickupLocation)) as [
-      number,
-      number
-    ];
-    const dropoffCoord = (await getCoordinates(dropoffLocation)) as [
-      number,
-      number
-    ];
+    // Geocode addresses sequentially with delay to respect rate limits
+    const currentCoord = await getCoordinates(currentLocation);
+    await new Promise((resolve) => setTimeout(resolve, 1100)); // Wait 1.1 seconds
+    
+    const pickupCoord = await getCoordinates(pickupLocation);
+    await new Promise((resolve) => setTimeout(resolve, 1100)); // Wait 1.1 seconds
+    
+    const dropoffCoord = await getCoordinates(dropoffLocation);
 
-    const apiKey = process.env.NEXT_PUBLIC_ORS_API_KEY;
+    // Get API key (check both env var names for compatibility)
+    const apiKey = process.env.ORS_API_KEY || process.env.NEXT_PUBLIC_ORS_API_KEY;
+    if (!apiKey) {
+      throw new Error("ORS_API_KEY environment variable is not set. Please set ORS_API_KEY in your environment variables.");
+    }
+
     const orsUrl = `https://api.openrouteservice.org/v2/directions/driving-car?api_key=${apiKey}&start=${currentCoord[1]},${currentCoord[0]}&end=${dropoffCoord[1]},${dropoffCoord[0]}&via=${pickupCoord[1]},${pickupCoord[0]}`;
 
     const response = await fetch(orsUrl);
+    
+    if (!response.ok) {
+      const errorText = await response.text().catch(() => "Unknown error");
+      throw new Error(`OpenRouteService API error: ${response.status} ${response.statusText}. ${errorText.substring(0, 200)}`);
+    }
+
+    const contentType = response.headers.get("content-type") || "";
+    // OpenRouteService returns application/geo+json, which is valid JSON
+    if (!contentType.includes("json") && !contentType.includes("geo+json")) {
+      const text = await response.text();
+      throw new Error(`Invalid response format from OpenRouteService. Expected JSON but got: ${contentType}`);
+    }
+
     const data = await response.json();
+
+    if (!data.features || !Array.isArray(data.features) || data.features.length === 0) {
+      throw new Error("Invalid response format from OpenRouteService API: No features found");
+    }
+
+    if (!data.features[0].properties || !data.features[0].properties.segments || !Array.isArray(data.features[0].properties.segments) || data.features[0].properties.segments.length === 0) {
+      throw new Error("Invalid response format from OpenRouteService API: No segments found");
+    }
 
     const route = data.features[0].properties.segments[0];
     const distance = route.distance;
@@ -222,9 +244,10 @@ export async function POST(request: NextRequest) {
       exceedsLimit,
     });
   } catch (error: any) {
-    console.error(error);
+    console.error("API Error:", error);
+    const errorMessage = error?.message || error?.toString() || "Something went wrong";
     return NextResponse.json(
-      { error: error.message || "Something went wrong" },
+      { error: errorMessage },
       { status: 500 }
     );
   }
